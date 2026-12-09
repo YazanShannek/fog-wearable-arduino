@@ -1,14 +1,18 @@
 # fog-wearable-arduino
 AI-Based Freezing of Gait Prediction System — Arduino Firmware
 
-This capstone repository covers the initial sensor acquisition and UDP transmission phase only. It does not implement an LSTM, clock synchronization, buzzer or vibration control.
+Four XIAO ESP32-S3 + MPU6050 sketches for supervised bench data collection.
 
-## Hardware and software
-- Seeed Studio XIAO ESP32-S3, MPU6050 (GY-521), Arduino IDE.
-- ESP32 board package by Espressif Systems; Adafruit MPU6050, Adafruit Unified Sensor, Adafruit BusIO.
-- Default I2C pins and default MPU6050 address are assumed; use the wiring from the previously successful sensor test.
+## Setup
+- Install ESP32 board support, Adafruit MPU6050, Adafruit Unified Sensor and Adafruit BusIO in Arduino IDE.
+- Verify wiring and actuator driver behavior for EACH device with a qualified lab supervisor before power-up. The HAND test used SDA D9, SCL D10, buzzer D8, motor D6; the other sketches assume this same wiring, which is not yet verified. Outputs are initialized LOW but this does not guarantee safe behavior at reset or with a wiring fault. Disconnect power if unexpected vibration persists.
+- In each device folder, copy secrets.example.h to secrets.h if it does not already exist. Keep the existing Wi-Fi credentials private; do not replace them when updating. Add LAPTOP_IP and CAPSTONE_SAMPLE_RATE from the new example to existing secrets.h files. Check the laptop's current Wi-Fi IPv4 address with ipconfig; the fallback destination is 172.20.10.2.
+- All four sketches must have the same rate setting: 1 Hz (default, connection test only) or 50 Hz (experimental acquisition). Set the receiver's --rate to match. Override pin definitions locally only after verifying wiring.
+- Select XIAO_ESP32S3 and the correct COM port. Verify and upload one sketch per device; open Serial Monitor at 115200 baud.
+- Use a 2.4 GHz network that allows devices to communicate with one another. Start the laptop receiver on UDP port 5005. Test individually before running all four.
+- If Wi-Fi fails, inspect [SCAN], Wi-Fi status and last disconnect reason. A local UDP send success does not establish reception at the laptop.
 
-## Sketches
+## Devices
 | Sketch | Device ID |
 |---|---|
 | firmware/left_leg/left_leg.ino | LEFT_LEG |
@@ -16,22 +20,14 @@ This capstone repository covers the initial sensor acquisition and UDP transmiss
 | firmware/hand/hand.ino | HAND |
 | firmware/lower_back/lower_back.ino | LOWER_BACK |
 
-## Setup
-1. In each sketch folder, copy `secrets.example.h` to `secrets.h` and enter your local Wi-Fi SSID and password. Never commit `secrets.h`.
-2. Open the corresponding `.ino` file in Arduino IDE and select XIAO_ESP32S3 and the correct port.
-3. Confirm the laptop's IPv4 address. The current destination is `192.168.8.53`; update `laptopIP` in each sketch if it changes.
-4. Start the existing Python UDP receiver on port 5005. Ensure the laptop and devices are on the same network; ESP32-S3 uses 2.4 GHz Wi-Fi.
-5. Upload and bench-test each device individually, then test all four together. Use Serial Monitor at 115200 baud.
-
 ## Protocol
-UDP JSON, destination port 5005, local UDP port 5006, nominal sampling frequency 50 Hz/device.
-Fields: device_id, timestamp_ms, sequence, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z.
-Acceleration is in m/s²; angular velocity is in rad/s. Device timestamps are uptime in milliseconds, not a shared clock. Sequence numbers may restart on reboot. UDP delivery is not guaranteed.
+JSON UDP fields: device_id, timestamp_ms (local uptime), sequence, sample_rate_hz, acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z. Acceleration m/s²; gyroscope rad/s. UDP local port 5006, destination 5005. Actual sampling rate, packet loss and inter-device timing must be measured. Serial status and example readings are displayed approximately once per second.
 
-## Verification and limitations
-Firmware is a draft based on the previously provided Arduino code; it has not been compiled or tested in this environment or on the physical devices. Verify actual sample frequency, packet loss, timestamp synchronization, sensor units, and dataset compatibility before model integration. Keep the original FoG-STAR dataset separate from collected live CSV data. No Wi-Fi credentials or patient data are included. Bench prototype only; not clinically validated or intended for patient use.
+Laptop software: https://github.com/YazanShannek/CAPSTONE_RECEIVER
 
-## References
+No model or warning activation is implemented. These sketches are not compiled or verified on the physical devices here. The 1 Hz mode is not suitable for gait classification. No clinical use without appropriate verification and approvals.
+
+References:
 - https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/
 - https://docs.espressif.com/projects/arduino-esp32/en/latest/api/wifi.html
 - https://github.com/adafruit/Adafruit_MPU6050
