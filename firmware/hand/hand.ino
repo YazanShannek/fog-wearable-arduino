@@ -5,6 +5,12 @@
 #include <Adafruit_Sensor.h>
 #include "secrets.h"
 
+// Pin assignments from the team's previously working HAND hardware test.
+#define SDA_PIN D9
+#define SCL_PIN D10
+#define BUZZER_PIN D8
+#define MOTOR_PIN D6
+
 const char* DEVICE_ID = "HAND";
 IPAddress laptopIP(192, 168, 8, 53);
 const int laptopPort = 5005;
@@ -17,9 +23,18 @@ unsigned long sequenceNumber = 0;
 unsigned long lastReconnect = 0;
 
 void setup() {
+  // Collection-only firmware: keep both warning outputs inactive.
+  // The team's previous test uses LOW to stop the motor.
+  pinMode(MOTOR_PIN, OUTPUT);
+  digitalWrite(MOTOR_PIN, LOW);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
+
   Serial.begin(115200);
-  Wire.begin();
-  if (!mpu.begin()) {
+  Wire.begin(SDA_PIN, SCL_PIN);
+  delay(500);
+
+  if (!mpu.begin(0x68, &Wire) && !mpu.begin(0x69, &Wire)) {
     Serial.println("MPU6050 not found!");
     while (true) { delay(100); }
   }
