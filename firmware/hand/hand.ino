@@ -16,11 +16,40 @@ IPAddress laptopIP(192, 168, 8, 53);
 const int laptopPort = 5005;
 WiFiUDP udp;
 Adafruit_MPU6050 mpu;
-const int SAMPLE_RATE = 50;
+// Temporary bench/network test: one reading per second.
+// Restore the validated acquisition rate before collecting AI input.
+const int SAMPLE_RATE = 1;
 const unsigned long SAMPLE_INTERVAL = 1000 / SAMPLE_RATE;
 unsigned long lastSample = 0;
 unsigned long sequenceNumber = 0;
-unsigned long lastReconnect = 0;
+unsigned long lastReport = 0;
+unsigned long udpSent = 0;
+unsigned long udpFailed = 0;
+bool udpReady = false;
+
+void reportStatus() {
+  wl_status_t status = WiFi.status();
+  Serial.print("[WiFi] ");
+  if (status == WL_CONNECTED) {
+    Serial.print("CONNECTED | ESP32 IP: ");
+    Serial.print(WiFi.localIP());
+    Serial.print(" | Destination: ");
+    Serial.print(laptopIP);
+    Serial.print(":");
+    Serial.print(laptopPort);
+    Serial.print(" | RSSI: ");
+    Serial.println(WiFi.RSSI());
+  } else {
+    Serial.print("NOT CONNECTED | status: ");
+    Serial.println((int)status);
+    if (status == WL_NO_SSID_AVAIL) Serial.println("[WiFi] Network not found");
+    if (status == WL_CONNECT_FAILED) Serial.println("[WiFi] Connection failed; check hotspot settings");
+  }
+  Serial.print("[UDP] Local send successes: ");
+  Serial.print(udpSent);
+  Serial.print(" | Local send failures: ");
+  Serial.println(udpFailed);
+}
 
 void setup() {
   // Collection-only firmware: keep both warning outputs inactive.
@@ -43,16 +72,23 @@ void setup() {
   mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
   Serial.println("MPU6050 initialized.");
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.println("Connecting to Wi-Fi...");
-  udp.begin(5006);
 }
 
 void loop() {
   unsigned long currentTime = millis();
-  if (WiFi.status() != WL_CONNECTED && currentTime - lastReconnect >= 5000) {
-    lastReconnect = currentTime;
-    WiFi.reconnect();
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!udpReady) udpReady = udp.begin(5006) == 1;
+  } else if (udpReady) {
+    udp.stop();
+    udpReady = false;
+  }
+  bool reportNow = currentTime - lastReport >= 1000;
+  if (reportNow) {
+    lastReport = currentTime;
+    reportStatus();
   }
   if (currentTime - lastSample >= SAMPLE_INTERVAL) {
     lastSample = currentTime;
@@ -74,11 +110,15 @@ void loop() {
       a.acceleration.x, a.acceleration.y, a.acceleration.z,
       g.gyro.x, g.gyro.y, g.gyro.z);
     if (n < 0 || n >= (int)sizeof(packet)) return;
-    if (WiFi.status() == WL_CONNECTED) {
-      udp.beginPacket(laptopIP, laptopPort);
-      udp.print(packet);
-      udp.endPacket();
+    if (WiFi.status() == WL_CONNECTED && udpReady) {
+      if (udp.beginPacket(laptopIP, laptopPort)) {
+        udp.print(packet);
+        if (udp.endPacket() == 1) udpSent++;
+        else udpFailed++;
+      } else {
+        udpFailed++;
+      }
     }
-    Serial.println(packet);
+    if (sequenceNumber % SAMPLE_RATE == 0) Serial.println(packet);
   }
 }
