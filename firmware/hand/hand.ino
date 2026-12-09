@@ -12,7 +12,7 @@
 #define MOTOR_PIN D6
 
 const char* DEVICE_ID = "HAND";
-IPAddress laptopIP(192, 168, 8, 53);
+IPAddress laptopIP(172, 20, 10, 2);
 const int laptopPort = 5005;
 WiFiUDP udp;
 Adafruit_MPU6050 mpu;
