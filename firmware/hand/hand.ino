@@ -6,20 +6,38 @@
 #include <Adafruit_Sensor.h>
 #include "secrets.h"
 
-// Pin assignments from the team's previously working HAND hardware test.
+// Assumed common pin map, based on the HAND hardware test.
+// Verify the actual wiring and active-low/off behavior on EACH device before power-up.
+// Local overrides can be defined in the ignored secrets.h.
+#ifndef SDA_PIN
 #define SDA_PIN D9
+#endif
+#ifndef SCL_PIN
 #define SCL_PIN D10
+#endif
+#ifndef BUZZER_PIN
 #define BUZZER_PIN D8
+#endif
+#ifndef MOTOR_PIN
 #define MOTOR_PIN D6
+#endif
+#ifndef LAPTOP_IP
+#define LAPTOP_IP 172, 20, 10, 2
+#endif
+#ifndef CAPSTONE_SAMPLE_RATE
+#define CAPSTONE_SAMPLE_RATE 1
+#endif
+static_assert(CAPSTONE_SAMPLE_RATE == 1 || CAPSTONE_SAMPLE_RATE == 50,
+              "Select 1 Hz bench test or 50 Hz experimental collection");
 
 const char* DEVICE_ID = "HAND";
-IPAddress laptopIP(172, 20, 10, 2);
+IPAddress laptopIP(LAPTOP_IP);
 const int laptopPort = 5005;
 WiFiUDP udp;
 Adafruit_MPU6050 mpu;
 // Temporary bench/network test: one reading per second.
 // Restore the validated acquisition rate before collecting AI input.
-const int SAMPLE_RATE = 1;
+const int SAMPLE_RATE = CAPSTONE_SAMPLE_RATE;
 const unsigned long SAMPLE_INTERVAL = 1000 / SAMPLE_RATE;
 unsigned long lastSample = 0;
 unsigned long sequenceNumber = 0;
@@ -139,13 +157,14 @@ void loop() {
       "{\"device_id\":\"%s\","
       "\"timestamp_ms\":%lu,"
       "\"sequence\":%lu,"
+      "\"sample_rate_hz\":%d,"
       "\"acc_x\":%.4f,"
       "\"acc_y\":%.4f,"
       "\"acc_z\":%.4f,"
       "\"gyro_x\":%.4f,"
       "\"gyro_y\":%.4f,"
       "\"gyro_z\":%.4f}",
-      DEVICE_ID, currentTime, sequenceNumber,
+      DEVICE_ID, currentTime, sequenceNumber, SAMPLE_RATE,
       a.acceleration.x, a.acceleration.y, a.acceleration.z,
       g.gyro.x, g.gyro.y, g.gyro.z);
     if (n < 0 || n >= (int)sizeof(packet)) return;
