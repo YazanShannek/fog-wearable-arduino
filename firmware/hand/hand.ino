@@ -1,4 +1,5 @@
 #include <WiFi.h>
+#include <atomic>
 #include <WiFiUdp.h>
 #include <Wire.h>
 #include <Adafruit_MPU6050.h>
@@ -26,6 +27,34 @@ unsigned long lastReport = 0;
 unsigned long udpSent = 0;
 unsigned long udpFailed = 0;
 bool udpReady = false;
+std::atomic<int> lastDisconnectReason{0};
+unsigned long lastConnectAttempt = 0;
+
+void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    lastDisconnectReason.store(info.wifi_sta_disconnected.reason);
+  } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    lastDisconnectReason.store(0);
+  }
+}
+
+void scanTargetNetwork() {
+  Serial.println("[SCAN] Searching for configured Wi-Fi network...");
+  int count = WiFi.scanNetworks(false, true);
+  bool found = false;
+  for (int i = 0; i < count; i++) {
+    if (WiFi.SSID(i) == WIFI_SSID) {
+      found = true;
+      Serial.print("[SCAN] Target FOUND | Channel: ");
+      Serial.print(WiFi.channel(i));
+      Serial.print(" | RSSI: ");
+      Serial.println(WiFi.RSSI(i));
+    }
+  }
+  if (count < 0) Serial.println("[SCAN] Scan failed");
+  else if (!found) Serial.println("[SCAN] Target NOT FOUND; check SSID and 2.4 GHz hotspot");
+  WiFi.scanDelete();
+}
 
 void reportStatus() {
   wl_status_t status = WiFi.status();
@@ -42,6 +71,8 @@ void reportStatus() {
   } else {
     Serial.print("NOT CONNECTED | status: ");
     Serial.println((int)status);
+    Serial.print("[WiFi] Last disconnect reason: ");
+    Serial.println(lastDisconnectReason.load());
     if (status == WL_NO_SSID_AVAIL) Serial.println("[WiFi] Network not found");
     if (status == WL_CONNECT_FAILED) Serial.println("[WiFi] Connection failed; check hotspot settings");
   }
@@ -71,14 +102,22 @@ void setup() {
   mpu.setGyroRange(MPU6050_RANGE_500_DEG);
   mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
   Serial.println("MPU6050 initialized.");
+  WiFi.onEvent(onWiFiEvent);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
+  scanTargetNetwork();
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  lastConnectAttempt = millis();
   Serial.println("Connecting to Wi-Fi...");
 }
 
 void loop() {
   unsigned long currentTime = millis();
+  if (WiFi.status() != WL_CONNECTED && currentTime - lastConnectAttempt >= 30000UL) {
+    lastConnectAttempt = currentTime;
+    Serial.println("[WiFi] Retrying connection...");
+    WiFi.reconnect();
+  }
   if (WiFi.status() == WL_CONNECTED) {
     if (!udpReady) udpReady = udp.begin(5006) == 1;
   } else if (udpReady) {
