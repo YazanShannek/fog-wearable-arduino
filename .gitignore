@@ -1,0 +1,9 @@
+secrets.h
+*.csv
+*.bin
+*.elf
+*.hex
+build/
+__pycache__/
+.venv/
+.env
