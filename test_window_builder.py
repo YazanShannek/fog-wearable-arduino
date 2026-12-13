@@ -1,0 +1,84 @@
+import unittest
+from config import DEVICE_IDS, SENSOR_FIELDS, FEATURE_NAMES
+from window_builder import WindowBuilder
+from receiver import valid_packet
+
+
+def packet(device, seq, rate=1):
+    result = {"device_id": device, "sequence": seq,
+              "timestamp_ms": seq * (1000 // rate), "sample_rate_hz": rate,
+              "received_at": "2026-12-09T00:00:00+00:00"}
+    result.update({f: DEVICE_IDS.index(device) * 10 + i for i, f in enumerate(SENSOR_FIELDS)})
+    return result
+
+
+def feed(builder, seq, start, rate=1, spacing=0.01):
+    frames = []
+    for i, device in enumerate(DEVICE_IDS):
+        frames.extend(builder.add(packet(device, seq, rate), start + i * spacing))
+    return frames
+
+
+class WindowTests(unittest.TestCase):
+    def test_complete_window_order_and_shape(self):
+        b = WindowBuilder(1, 3)
+        for i in range(1, 4):
+            self.assertEqual(len(feed(b, i, i)), 1)
+        result = b.snapshot(3.1, "now")
+        self.assertEqual(result["status"], "complete_bench_window")
+        self.assertEqual(len(result["model_input"]), 3)
+        self.assertEqual(len(FEATURE_NAMES), 24)
+        self.assertEqual(result["model_input"][0],
+                         [d * 10 + i for d in range(4) for i in range(6)])
+
+    def test_incomplete_window_and_pending_across_status(self):
+        b = WindowBuilder(1, 1)
+        b.add(packet(DEVICE_IDS[0], 1), 1.0)
+        self.assertEqual(b.snapshot(1.1, "now")["model_input"], [])
+        frames = []
+        for i, device in enumerate(DEVICE_IDS[1:], 1):
+            frames.extend(b.add(packet(device, 1), 1 + i * 0.1))
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(b.snapshot(1.4, "now")["status"], "complete_bench_window")
+
+    def test_stale_data_is_not_exported(self):
+        b = WindowBuilder(1, 1)
+        feed(b, 1, 1)
+        self.assertEqual(b.snapshot(5, "now")["model_input"], [])
+
+    def test_sequence_gap_clears_previous_window(self):
+        b = WindowBuilder(1, 2)
+        feed(b, 1, 1)
+        feed(b, 2, 2)
+        self.assertTrue(b.snapshot(2.1, "now")["model_input"])
+        feed(b, 4, 4)
+        self.assertFalse(b.snapshot(4.1, "now")["model_input"])
+
+    def test_excessive_arrival_skew(self):
+        b = WindowBuilder(1, 1, skew_ms=100)
+        self.assertEqual(feed(b, 1, 1, spacing=0.2), [])
+        self.assertEqual(b.snapshot(1.7, "now")["model_input"], [])
+
+    def test_duplicate_not_reused(self):
+        b = WindowBuilder(1, 1)
+        feed(b, 1, 1)
+        self.assertEqual(b.add(packet(DEVICE_IDS[0], 1), 1.2), [])
+
+    def test_50_hz_shape(self):
+        b = WindowBuilder(50, 3)
+        for seq in range(1, 151):
+            feed(b, seq, seq / 50, rate=50, spacing=0.001)
+        result = b.snapshot(3.004, "now")
+        self.assertEqual(len(result["model_input"]), 150)
+        self.assertEqual(len(result["model_input"][0]), 24)
+
+    def test_invalid_packet(self):
+        p = packet(DEVICE_IDS[0], 1)
+        self.assertTrue(valid_packet(p))
+        p["acc_x"] = float("nan")
+        self.assertFalse(valid_packet(p))
+        self.assertFalse(valid_packet({"device_id": "UNKNOWN"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

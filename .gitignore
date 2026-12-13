@@ -7,3 +7,11 @@ build/
 __pycache__/
 .venv/
 .env
+
+*.py[cod]
+venv/
+/data/*
+!/data/.gitkeep
+.vscode/
+*.keras
+*.h5

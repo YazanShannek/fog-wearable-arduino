@@ -1,0 +1,168 @@
+import argparse
+import csv
+import json
+import math
+import socket
+import time
+import uuid
+from datetime import datetime, timezone
+from config import (UDP_IP, UDP_PORT, BUFFER_SIZE, DEVICE_IDS, CSV_FILE, CSV_COLUMNS,
+                    COMBINED_FILE, AI_WINDOW_FILE, SAMPLE_RATE, WINDOW_SECONDS,
+                    SENSOR_FIELDS, FEATURE_NAMES)
+from window_builder import WindowBuilder
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def valid_packet(data):
+    if not isinstance(data, dict) or data.get("device_id") not in DEVICE_IDS:
+        return False
+    for key in ("timestamp_ms", "sequence"):
+        value = data.get(key)
+        if type(value) is not int or value < 0:
+            return False
+    if "sample_rate_hz" in data and (type(data["sample_rate_hz"]) is not int
+                                    or data["sample_rate_hz"] not in (1, 50)):
+        return False
+    for key in SENSOR_FIELDS:
+        value = data.get(key)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return False
+    return True
+
+
+def prepare_csv(file, columns):
+    file.seek(0)
+    header = next(csv.reader(file), None)
+    if header is not None and header != columns:
+        raise ValueError("Existing CSV has incompatible columns; preserve it and choose a new output file.")
+    file.seek(0, 2)
+    writer = csv.DictWriter(file, fieldnames=columns)
+    if file.tell() == 0:
+        writer.writeheader()
+        file.flush()
+    return writer
+
+
+def publish(payload):
+    # Atomic replacement prevents consumers reading half-written JSON.
+    tmp = AI_WINDOW_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, allow_nan=False, indent=2), encoding="utf-8")
+    tmp.replace(AI_WINDOW_FILE)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Four-device bench receiver")
+    parser.add_argument("--rate", type=int, choices=(1, 50), default=SAMPLE_RATE)
+    parser.add_argument("--window-seconds", type=int, choices=range(1, 31),
+                        default=WINDOW_SECONDS)
+    parser.add_argument("--max-skew-ms", type=float, default=None)
+    args = parser.parse_args()
+    if args.max_skew_ms is not None and not (0 < args.max_skew_ms <= 1000 / args.rate):
+        parser.error("max skew must be positive and no greater than one sample interval")
+    CSV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    builder = WindowBuilder(args.rate, args.window_seconds, args.max_skew_ms)
+    counts = dict.fromkeys(DEVICE_IDS, 0)
+    session_id = str(uuid.uuid4())
+    invalid = mismatched = combined = 0
+    owns_output = False
+    last_display = time.monotonic()
+    columns = ["session_id", "received_at", "nominal_rate_hz", "arrival_skew_ms",
+               "sequences", "device_timestamp_ms", "device_received_at"] + FEATURE_NAMES
+
+    def status(now):
+        payload = builder.snapshot(now, utc_now())
+        payload.update(session_id=session_id, raw_packet_counts=counts.copy(),
+                       invalid_packets=invalid, incompatible_rate_packets=mismatched,
+                       combined_frames=combined, window_seconds=args.window_seconds)
+        return payload
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind((UDP_IP, UDP_PORT))
+            owns_output = True
+            sock.settimeout(0.05)
+            with CSV_FILE.open("a+", newline="", encoding="utf-8") as raw, \
+                    COMBINED_FILE.open("a+", newline="", encoding="utf-8") as joined:
+                raw_writer = prepare_csv(raw, CSV_COLUMNS)
+                joined_writer = prepare_csv(joined, columns)
+                publish(status(time.monotonic()))
+                print(f"CAPSTONE RECEIVER | UDP {UDP_PORT} | {args.rate} Hz | "
+                      f"{args.window_seconds}s window", flush=True)
+                print("Waiting for all four devices...", flush=True)
+
+                while True:
+                    try:
+                        packet, address = sock.recvfrom(BUFFER_SIZE)
+                        arrival = time.monotonic()
+                        received_at = utc_now()
+                    except socket.timeout:
+                        packet = None
+
+                    if packet is not None:
+                        try:
+                            data = json.loads(packet.decode("utf-8"))
+                            if not valid_packet(data):
+                                raise ValueError("Invalid packet")
+                        except (ValueError, TypeError, OverflowError, RecursionError):
+                            invalid += 1
+                        else:
+                            data["received_at"] = received_at
+                            raw_writer.writerow({key: data[key] for key in CSV_COLUMNS})
+                            device = data["device_id"]
+                            counts[device] += 1
+                            if data.get("sample_rate_hz") != args.rate:
+                                # Old or mixed-rate packets remain in the raw CSV only.
+                                mismatched += 1
+                                builder.reset()
+                                builder.last_seen.pop(device, None)
+                            else:
+                                for frame in builder.add(data, arrival):
+                                    row = {"session_id": session_id,
+                                           "received_at": frame["received_at"],
+                                           "nominal_rate_hz": args.rate,
+                                           "arrival_skew_ms": frame["arrival_skew_ms"]}
+                                    for key in ("sequences", "device_timestamp_ms", "device_received_at"):
+                                        row[key] = json.dumps(frame[key])
+                                    row.update(zip(FEATURE_NAMES, frame["values"]))
+                                    joined_writer.writerow(row)
+                                    combined += 1
+
+                    now = time.monotonic()
+                    if now - last_display >= 1.0:
+                        raw.flush()
+                        joined.flush()
+                        payload = status(now)
+                        publish(payload)
+                        online = " | ".join(f"{d}: {'ONLINE' if v else 'WAITING'}"
+                                            for d, v in payload["device_online"].items())
+                        print(online, flush=True)
+                        print(f"Packets: {counts} | Invalid: {invalid} | Rate mismatch: {mismatched}", flush=True)
+                        print(f"Combined: {combined} | Window: {payload['available_frames']}/"
+                              f"{payload['expected_frames']} | {payload['status']}", flush=True)
+                        if payload["model_input"]:
+                            print("Latest 24 values:", payload["model_input"][-1], flush=True)
+                        last_display = now
+
+    except KeyboardInterrupt:
+        print("\nReceiver stopped.")
+    except (OSError, ValueError) as exc:
+        print(f"Receiver error: {exc}")
+        raise SystemExit(1) from exc
+    finally:
+        # Invalidate the exported window on graceful exit (also check generated_at when consuming).
+        try:
+            if owns_output:
+                payload = status(time.monotonic())
+                payload.update(status="receiver_stopped", frames=[], model_input=[])
+                publish(payload)
+        except OSError as exc:
+            print(f"Could not invalidate JSON: {exc}")
+        print(f"Raw packets: {counts} | Combined frames: {combined}")
+        print(f"Raw CSV: {CSV_FILE}\nCombined CSV: {COMBINED_FILE}\nWindow: {AI_WINDOW_FILE}")
+
+
+if __name__ == "__main__":
+    main()
