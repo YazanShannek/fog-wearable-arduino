@@ -17,6 +17,8 @@ Confirm all 24 column names, sensor axis conventions, units, recording IDs, time
 .\.venv\Scripts\python.exe ml/train_lstm.py train --csv data/sensor_data.csv --schema data/schema.json --output data/lstm_run1 --epochs 20
 ```
 
-Default 3-second causal windows, 0.25-second stride, 15-second future-label horizon; participant-disjoint train/validation/test; train-only standardization and class weights. Review validation results before opting into held-out test evaluation using --evaluate-test in a final run with a new output folder. This baseline reports window-level test metrics, not episode lead time or false alarms/hour. Add those before making performance claims. Training at verified dataset rate does not automatically make 50 Hz (or 1 Hz) receiver input compatible; time alignment, resampling, orientation and calibration still need validation. No patient-facing warnings or medical claims.
+Default 3-second causal windows, 0.25-second stride, 15-second future-label horizon; participant-disjoint train/validation/test; train-only standardization and class weights. Review validation results before opting into held-out test evaluation using --evaluate-test in a final run with a new output folder. This baseline reports window-level test metrics, not episode lead time or false alarms/hour. Add those before making performance claims. Training at verified dataset rate does not automatically make 60/50 Hz (or 1 Hz) receiver input compatible; time alignment, resampling, orientation and calibration still need validation. No patient-facing warnings or medical claims.
 
 References: https://keras.io/api/layers/recurrent_layers/lstm/ and https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html
+
+At verified 60 Hz, a 3-second model window contains 180 rows and 24 features. Dataset schema, units, axes and actual rate still require verification; training remains offline.

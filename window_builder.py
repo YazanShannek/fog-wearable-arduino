@@ -36,7 +36,9 @@ class WindowBuilder:
             if seq <= prev_seq or stamp < prev_stamp:
                 # Possible reboot or delayed old packet: conservatively reset.
                 self.reset()
-            elif seq != prev_seq + 1:
+            elif seq != prev_seq + 1 or (self.rate > 1 and not
+                    0.5 * 1000 / self.rate <= stamp - prev_stamp <= 1.5 * 1000 / self.rate):
+                # A contiguous sequence alone cannot prove the sensor sampled on time.
                 self.reset()
         self.last_packet[device] = (seq, stamp)
         self.last_seen[device] = arrival

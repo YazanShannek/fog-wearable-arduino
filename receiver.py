@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from config import (UDP_IP, UDP_PORT, BUFFER_SIZE, DEVICE_IDS, CSV_FILE, CSV_COLUMNS,
                     COMBINED_FILE, AI_WINDOW_FILE, SAMPLE_RATE, WINDOW_SECONDS,
-                    SENSOR_FIELDS, FEATURE_NAMES)
+                    SENSOR_FIELDS, FEATURE_NAMES, SUPPORTED_RATES)
 from window_builder import WindowBuilder
 
 
@@ -24,7 +24,7 @@ def valid_packet(data):
         if type(value) is not int or value < 0:
             return False
     if "sample_rate_hz" in data and (type(data["sample_rate_hz"]) is not int
-                                    or data["sample_rate_hz"] not in (1, 50)):
+                                    or data["sample_rate_hz"] not in SUPPORTED_RATES):
         return False
     for key in SENSOR_FIELDS:
         value = data.get(key)
@@ -55,7 +55,7 @@ def publish(payload):
 
 def main():
     parser = argparse.ArgumentParser(description="Four-device bench receiver")
-    parser.add_argument("--rate", type=int, choices=(1, 50), default=SAMPLE_RATE)
+    parser.add_argument("--rate", type=int, choices=SUPPORTED_RATES, default=SAMPLE_RATE)
     parser.add_argument("--window-seconds", type=int, choices=range(1, 31),
                         default=WINDOW_SECONDS)
     parser.add_argument("--max-skew-ms", type=float, default=None)
@@ -69,6 +69,8 @@ def main():
     invalid = mismatched = combined = 0
     owns_output = False
     last_display = time.monotonic()
+    display_counts = counts.copy()
+    observed_rates = dict.fromkeys(DEVICE_IDS, 0.0)
     columns = ["session_id", "received_at", "nominal_rate_hz", "arrival_skew_ms",
                "sequences", "device_timestamp_ms", "device_received_at"] + FEATURE_NAMES
 
@@ -76,7 +78,8 @@ def main():
         payload = builder.snapshot(now, utc_now())
         payload.update(session_id=session_id, raw_packet_counts=counts.copy(),
                        invalid_packets=invalid, incompatible_rate_packets=mismatched,
-                       combined_frames=combined, window_seconds=args.window_seconds)
+                       combined_frames=combined, window_seconds=args.window_seconds,
+                       received_packets_per_second=observed_rates.copy())
         return payload
 
     try:
@@ -132,6 +135,10 @@ def main():
 
                     now = time.monotonic()
                     if now - last_display >= 1.0:
+                        elapsed = now - last_display
+                        observed_rates.update({d: round((counts[d] - display_counts[d]) / elapsed, 2)
+                                               for d in DEVICE_IDS})
+                        display_counts = counts.copy()
                         raw.flush()
                         joined.flush()
                         payload = status(now)
@@ -139,6 +146,7 @@ def main():
                         online = " | ".join(f"{d}: {'ONLINE' if v else 'WAITING'}"
                                             for d, v in payload["device_online"].items())
                         print(online, flush=True)
+                        print("Received packets/s:", observed_rates, flush=True)
                         print(f"Packets: {counts} | Invalid: {invalid} | Rate mismatch: {mismatched}", flush=True)
                         print(f"Combined: {combined} | Window: {payload['available_frames']}/"
                               f"{payload['expected_frames']} | {payload['status']}", flush=True)

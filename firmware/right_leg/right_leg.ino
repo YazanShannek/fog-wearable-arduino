@@ -1,5 +1,7 @@
 #include <WiFi.h>
 #include <atomic>
+#include <esp_timer.h>
+#include "sample_clock.h"
 #include <WiFiUdp.h>
 #include <Wire.h>
 #include <Adafruit_MPU6050.h>
@@ -25,21 +27,21 @@
 #define LAPTOP_IP 172, 20, 10, 2
 #endif
 #ifndef CAPSTONE_SAMPLE_RATE
-#define CAPSTONE_SAMPLE_RATE 1
+#define CAPSTONE_SAMPLE_RATE 60
 #endif
-static_assert(CAPSTONE_SAMPLE_RATE == 1 || CAPSTONE_SAMPLE_RATE == 50,
-              "Select 1 Hz bench test or 50 Hz experimental collection");
+static_assert(CAPSTONE_SAMPLE_RATE == 1 || CAPSTONE_SAMPLE_RATE == 50 || CAPSTONE_SAMPLE_RATE == 60,
+              "Select 1 Hz bench test, 50 Hz or 60 Hz experimental collection");
 
 const char* DEVICE_ID = "RIGHT_LEG";
 IPAddress laptopIP(LAPTOP_IP);
 const int laptopPort = 5005;
 WiFiUDP udp;
 Adafruit_MPU6050 mpu;
-// Temporary bench/network test: one reading per second.
-// Restore the validated acquisition rate before collecting AI input.
+// Nominal acquisition rate; actual timing and losses must be measured.
 const int SAMPLE_RATE = CAPSTONE_SAMPLE_RATE;
-const unsigned long SAMPLE_INTERVAL = 1000 / SAMPLE_RATE;
-unsigned long lastSample = 0;
+SampleClock sampleClock(SAMPLE_RATE);
+uint64_t missedSlots = 0;
+unsigned long acquired = 0;
 unsigned long sequenceNumber = 0;
 unsigned long lastReport = 0;
 unsigned long udpSent = 0;
@@ -119,6 +121,9 @@ void setup() {
   mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
   mpu.setGyroRange(MPU6050_RANGE_500_DEG);
   mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
+  // With DLPF enabled: 1 kHz / (1 + 4) = 200 Hz internal update rate.
+  // Host-facing sampling remains 60 Hz (or the configured rate).
+  mpu.setSampleRateDivisor(4);
   Serial.println("MPU6050 initialized.");
   WiFi.onEvent(onWiFiEvent);
   WiFi.mode(WIFI_STA);
@@ -127,6 +132,8 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   lastConnectAttempt = millis();
   Serial.println("Connecting to Wi-Fi...");
+  sampleClock.start((uint64_t)esp_timer_get_time());
+  Serial.printf("Nominal acquisition: %d Hz\n", SAMPLE_RATE);
 }
 
 void loop() {
@@ -142,16 +149,14 @@ void loop() {
     udp.stop();
     udpReady = false;
   }
-  bool reportNow = currentTime - lastReport >= 1000;
-  if (reportNow) {
-    lastReport = currentTime;
-    reportStatus();
-  }
-  if (currentTime - lastSample >= SAMPLE_INTERVAL) {
-    lastSample = currentTime;
+  const uint64_t sampleUs = (uint64_t)esp_timer_get_time();
+  const uint64_t slots = sampleClock.due(sampleUs);
+  if (slots) {
+    missedSlots += slots - 1;
+    sequenceNumber += (unsigned long)slots;
     sensors_event_t a, g, temp;
-    mpu.getEvent(&a, &g, &temp);
-    sequenceNumber++;
+    if (!mpu.getEvent(&a, &g, &temp)) return;
+    acquired++;
     char packet[350];
     int n = snprintf(packet, sizeof(packet),
       "{\"device_id\":\"%s\","
@@ -164,7 +169,7 @@ void loop() {
       "\"gyro_x\":%.4f,"
       "\"gyro_y\":%.4f,"
       "\"gyro_z\":%.4f}",
-      DEVICE_ID, currentTime, sequenceNumber, SAMPLE_RATE,
+      DEVICE_ID, (unsigned long)(sampleUs / 1000ULL), sequenceNumber, SAMPLE_RATE,
       a.acceleration.x, a.acceleration.y, a.acceleration.z,
       g.gyro.x, g.gyro.y, g.gyro.z);
     if (n < 0 || n >= (int)sizeof(packet)) return;
@@ -177,6 +182,13 @@ void loop() {
         udpFailed++;
       }
     }
-    if (sequenceNumber % SAMPLE_RATE == 0) Serial.println(packet);
+    if (SAMPLE_RATE == 1) Serial.println(packet);
+  }
+  if (currentTime - lastReport >= 1000) {
+    lastReport = currentTime;
+    if (SAMPLE_RATE == 1) reportStatus();
+    else Serial.printf("[ACQ] %d Hz | acquired=%lu missed=%llu sent=%lu failed=%lu WiFi=%d\n",
+                       SAMPLE_RATE, acquired, (unsigned long long)missedSlots,
+                       udpSent, udpFailed, (int)WiFi.status());
   }
 }
