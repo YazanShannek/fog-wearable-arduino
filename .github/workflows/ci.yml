@@ -1,0 +1,43 @@
+name: Wearable software checks
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install numpy pandas
+      - run: python -m compileall -q config.py receiver.py window_builder.py ml tests
+      - run: python -m unittest discover -v
+      - run: python -m unittest discover -s ml -v
+      - run: python tests/udp_smoke.py
+      - run: |
+          for d in right_leg hand lower_back; do
+            cmp firmware/left_leg/sample_clock.h firmware/$d/sample_clock.h
+          done
+          g++ -std=c++11 -Wall -Wextra -Werror tests/test_sample_clock.cpp -o /tmp/sample-clock
+          /tmp/sample-clock
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [left_leg, right_leg, hand, lower_back]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - run: |
+          arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core install esp32:esp32@3.2.1 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli lib install "Adafruit MPU6050"
+      - run: |
+          cp firmware/${{ matrix.device }}/secrets.example.h firmware/${{ matrix.device }}/secrets.h
+          arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32S3 firmware/${{ matrix.device }}

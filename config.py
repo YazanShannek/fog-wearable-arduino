@@ -6,7 +6,8 @@ UDP_PORT = 5005
 BUFFER_SIZE = 4096
 
 DEVICE_IDS = ["LEFT_LEG", "RIGHT_LEG", "HAND", "LOWER_BACK"]
-SAMPLE_RATE = 1  # Default bench mode; use --rate 50 only after all devices switch.
+SUPPORTED_RATES = (1, 50, 60)
+SAMPLE_RATE = 60  # Default experimental acquisition; match all flashed devices.
 WINDOW_SECONDS = 3
 SENSOR_FIELDS = ("acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z")
 FEATURE_NAMES = [f"{device}_{field}" for device in DEVICE_IDS for field in SENSOR_FIELDS]

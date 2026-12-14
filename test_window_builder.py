@@ -6,7 +6,7 @@ from receiver import valid_packet
 
 def packet(device, seq, rate=1):
     result = {"device_id": device, "sequence": seq,
-              "timestamp_ms": seq * (1000 // rate), "sample_rate_hz": rate,
+              "timestamp_ms": round(seq * 1000 / rate), "sample_rate_hz": rate,
               "received_at": "2026-12-09T00:00:00+00:00"}
     result.update({f: DEVICE_IDS.index(device) * 10 + i for i, f in enumerate(SENSOR_FIELDS)})
     return result
@@ -71,6 +71,26 @@ class WindowTests(unittest.TestCase):
         result = b.snapshot(3.004, "now")
         self.assertEqual(len(result["model_input"]), 150)
         self.assertEqual(len(result["model_input"][0]), 24)
+
+    def test_60_hz_shape(self):
+        b = WindowBuilder(60, 3)
+        for seq in range(1, 181):
+            feed(b, seq, seq / 60, rate=60, spacing=0.001)
+        result = b.snapshot(3.004, "now")
+        self.assertEqual(result["status"], "complete_bench_window")
+        self.assertEqual(len(result["model_input"]), 180)
+        self.assertTrue(all(len(row) == 24 for row in result["model_input"]))
+        self.assertTrue(valid_packet(packet(DEVICE_IDS[0], 1, 60)))
+
+    def test_60_hz_delayed_device_timestamp_clears_window(self):
+        b = WindowBuilder(60, 1)
+        for seq in range(1, 61):
+            feed(b, seq, seq / 60, rate=60, spacing=0.001)
+        self.assertTrue(b.snapshot(1.004, "now")["model_input"])
+        p = packet(DEVICE_IDS[0], 61, 60)
+        p["timestamp_ms"] += 100
+        b.add(p, 61 / 60)
+        self.assertFalse(b.snapshot(61 / 60 + .001, "now")["model_input"])
 
     def test_invalid_packet(self):
         p = packet(DEVICE_IDS[0], 1)
