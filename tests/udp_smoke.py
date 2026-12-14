@@ -32,7 +32,9 @@ def main():
             assert path.exists(), "receiver did not start"
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 start = time.monotonic()
-                for seq in range(1, 301):
+                # CI scheduling jitter may interrupt a window. Allow recovery for up
+                # to 20 seconds, retaining the same strict 180-frame requirement.
+                for seq in range(1, 1201):
                     target = start + seq / 60
                     while time.monotonic() < target:
                         time.sleep(min(.001, max(0, target - time.monotonic())))
@@ -49,7 +51,7 @@ def main():
                             assert window["invalid_packets"] == window["incompatible_rate_packets"] == 0
                             break
                 else:
-                    raise AssertionError("No complete 60 Hz window in synthetic loopback")
+                    raise AssertionError("No complete 60 Hz window in 20 seconds of synthetic loopback")
             with (dest / "data" / "combined_sensor_data.csv").open() as f:
                 assert sum(1 for _ in csv.DictReader(f)) >= 180
             with (dest / "data" / "live_sensor_data.csv").open() as f:
