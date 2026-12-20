@@ -3,6 +3,8 @@ import csv
 import json
 import math
 import socket
+import tempfile
+from pathlib import Path
 import time
 import uuid
 from datetime import datetime, timezone
@@ -47,10 +49,35 @@ def prepare_csv(file, columns):
 
 
 def publish(payload):
-    # Atomic replacement prevents consumers reading half-written JSON.
-    tmp = AI_WINDOW_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, allow_nan=False, indent=2), encoding="utf-8")
-    tmp.replace(AI_WINDOW_FILE)
+    """Keep the previous complete JSON intact if Windows denies replacement."""
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                         dir=AI_WINDOW_FILE.parent, prefix="ai_window-",
+                                         suffix=".tmp") as stream:
+            tmp = Path(stream.name)
+            stream.write(json.dumps(payload, allow_nan=False))
+        # Keep retries shorter than a 60 Hz sampling period during capture.
+        attempts = 8 if payload.get("status") == "receiver_stopped" else 3
+        for attempt in range(attempts):
+            try:
+                tmp.replace(AI_WINDOW_FILE)
+                tmp = None
+                return True
+            except PermissionError:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(.004)
+    except PermissionError as exc:
+        print(f"Window export blocked ({exc}). JSON may be stale. "
+              "Check file locks and data folder permissions.", flush=True)
+        return False
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"Temporary window cleanup failed: {exc}", flush=True)
 
 
 def main():
@@ -154,7 +181,8 @@ def main():
                         raw.flush()
                         joined.flush()
                         payload = status(now)
-                        publish(payload)
+                        if not publish(payload):
+                            print("Recording continues. Retrying with the next snapshot.", flush=True)
                         online = " | ".join(f"{d}: {'ONLINE' if v else 'WAITING'}"
                                             for d, v in payload["device_online"].items())
                         print(online, flush=True)
