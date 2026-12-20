@@ -59,7 +59,15 @@ def main():
     parser.add_argument("--window-seconds", type=int, choices=range(1, 31),
                         default=WINDOW_SECONDS)
     parser.add_argument("--max-skew-ms", type=float, default=None)
+    parser.add_argument("--demo", action="store_true",
+                        help="Export experimental partial data for bench_model.py (60 Hz, 3 s)")
     args = parser.parse_args()
+    demo = None
+    if args.demo:
+        if (args.rate, args.window_seconds) != (60, 3):
+            parser.error("--demo requires 60 Hz and three seconds")
+        from bench_model import DemoBuffer
+        demo = DemoBuffer(time.monotonic())
     if args.max_skew_ms is not None and not (0 < args.max_skew_ms <= 1000 / args.rate):
         parser.error("max skew must be positive and no greater than one sample interval")
     CSV_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -80,6 +88,8 @@ def main():
                        invalid_packets=invalid, incompatible_rate_packets=mismatched,
                        combined_frames=combined, window_seconds=args.window_seconds,
                        received_packets_per_second=observed_rates.copy())
+        if demo:
+            payload["demo"] = demo.snapshot(now)
         return payload
 
     try:
@@ -116,6 +126,8 @@ def main():
                             raw_writer.writerow({key: data[key] for key in CSV_COLUMNS})
                             device = data["device_id"]
                             counts[device] += 1
+                            if demo:
+                                demo.add(data, arrival)
                             if data.get("sample_rate_hz") != args.rate:
                                 # Old or mixed-rate packets remain in the raw CSV only.
                                 mismatched += 1
@@ -151,6 +163,10 @@ def main():
                         print(f"Combined: {combined} | Window: {payload['available_frames']}/"
                               f"{payload['expected_frames']} | {payload['status']}", flush=True)
                         print(f"Best: {payload['best_frames']} | Reordered: {payload['reordered_packets']} | Last reset: {payload['last_reset']}", flush=True)
+                        if demo:
+                            info = payload["demo"]
+                            print("DEMO ONLY", info["status"], info["observed_slots"],
+                                  "excluded", info["excluded"], flush=True)
                         if payload["model_input"]:
                             print("Latest 24 values:", payload["model_input"][-1], flush=True)
                         last_display = now
@@ -165,6 +181,7 @@ def main():
         try:
             if owns_output:
                 payload = status(time.monotonic())
+                payload.pop("demo", None)
                 payload.update(status="receiver_stopped", frames=[], model_input=[])
                 publish(payload)
         except OSError as exc:
