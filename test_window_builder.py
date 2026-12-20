@@ -137,6 +137,29 @@ class WindowTests(unittest.TestCase):
             self.assertLess(len(b.frames), 10)
             self.assertIn("timing spread", b.last_reset)
 
+    def test_hand_packet_25_arrives_after_26(self):
+        b = WindowBuilder(60, 3)
+        events = sorted((seq / 60 + i * .0005 + (.020 if i == 2 and seq == 25 else 0), i, seq)
+                        for seq in range(1, 181) for i in range(4))
+        for t, i, seq in events:
+            b.add(packet(DEVICE_IDS[i], seq, 60), t)
+            if i == 3 and seq in (24, 34):
+                self.assertEqual(len(b.frames), seq)
+        result = b.snapshot(3.003, "now")
+        self.assertEqual(result["reordered_packets"], 1)
+        self.assertEqual(len(result["model_input"]), 180)
+        for seq, frame in enumerate(result["frames"], 1):
+            self.assertEqual(set(frame["sequences"].values()), {seq})
+
+    def test_missing_packet_blocks_complete_and_times_out(self):
+        b = WindowBuilder(60, 3)
+        for seq in range(1, 181):
+            feed(b, seq, seq / 60, 60, .0005)
+        b.add(packet("HAND", 182, 60), 3.034)
+        self.assertFalse(b.snapshot(3.035, "now")["model_input"])
+        self.assertEqual(b.snapshot(3.1, "now")["available_frames"], 0)
+        self.assertFalse(b.held)
+
     def test_invalid_packet(self):
         p = packet(DEVICE_IDS[0], 1)
         self.assertTrue(valid_packet(p))

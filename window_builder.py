@@ -16,6 +16,8 @@ class WindowBuilder:
         self.last_frame = None
         self.dropped = 0
         self.best = 0
+        self.held = {}
+        self.reordered = 0
         self.last_reset = None
         # Explicit arrival limits and legacy rates retain strict grouping.
         self.track_clock = rate == 60 and skew_ms is None
@@ -28,11 +30,47 @@ class WindowBuilder:
         self.last_reset = reason
 
     def reset(self, reason="reset"):
+        self.held.clear()
         for queue in self.pending.values():
             queue.clear()
         self._clear_frames(reason)
 
     def add(self, packet, arrival):
+        device = packet["device_id"]
+        prev = self.last_packet.get(device)
+        if self.track_clock and prev is not None:
+            seq = packet["sequence"]
+            # Hold at most one successor per device within the existing
+            # freshness budget. Never fill a hole with a synthetic reading.
+            if (seq == prev[0] + 2 and packet["timestamp_ms"] > prev[1]
+                    and arrival - self.last_seen.get(device, float("-inf")) <= self.max_age):
+                self.held.setdefault(device, (packet, arrival))
+                return []
+            if device in self.held and seq > prev[0] + 2:
+                # A further successor confirms the gap. Start again with
+                # the real buffered packets, including simultaneous gaps.
+                buffered = sorted(self.held.values(), key=lambda item: item[1])
+                self.reset(f"{device}: sequence gap")
+                frames = []
+                for successor, received in buffered:
+                    if arrival - received > self.max_age:
+                        continue
+                    self.last_packet.pop(successor["device_id"], None)
+                    frames.extend(self._accept(successor, received, arrival))
+                frames.extend(self._accept(packet, arrival, arrival))
+                return frames
+            if device in self.held and seq == prev[0] + 1:
+                successor, received = self.held.pop(device)
+                if arrival - self.last_seen[device] > self.max_age:
+                    self.reset(f"{device}: late sequence")
+                else:
+                    self.reordered += 1
+                frames = self._accept(packet, arrival, arrival)
+                frames.extend(self._accept(successor, received, arrival))
+                return frames
+        return self._accept(packet, arrival, arrival)
+
+    def _accept(self, packet, arrival, now):
         device = packet["device_id"]
         seq = packet["sequence"]
         stamp = packet["timestamp_ms"]
@@ -52,7 +90,7 @@ class WindowBuilder:
                 self.reset(f"{device}: sequence gap" if seq != prev_seq + 1
                            else f"{device}: sample interval")
         self.last_packet[device] = (seq, stamp)
-        self.last_seen[device] = arrival
+        self.last_seen[device] = max(arrival, self.last_seen.get(device, arrival))
         queue = self.pending[device]
         if len(queue) == queue.maxlen:
             self.dropped += 1
@@ -69,7 +107,7 @@ class WindowBuilder:
             if self.anchor is not None:
                 times = {d: self.anchor[d] + heads[d][1]["timestamp_ms"] / 1000
                          for d in DEVICE_IDS}
-            stale = arrival - lo > self.max_age
+            stale = now - lo > self.max_age
             if stale or max(times.values()) - min(times.values()) > self.max_skew:
                 oldest = min(heads, key=lambda d: heads[d][0]) if stale else min(times, key=times.get)
                 self.pending[oldest].popleft()
@@ -77,9 +115,10 @@ class WindowBuilder:
                 reason = "stale" if stale else "timing spread"
                 self._clear_frames(f"{oldest}: unmatched ({reason})")
                 continue
+            ready = now
             if self.last_frame is not None:
                 last = self.last_frame
-                if (hi - last["arrival_monotonic_s"] > self.max_age
+                if (ready - last["arrival_monotonic_s"] > self.max_age
                         or any(heads[d][1]["sequence"] != last["sequences"][d] + 1
                                for d in DEVICE_IDS)):
                     self._clear_frames("frame discontinuity")
@@ -93,7 +132,7 @@ class WindowBuilder:
                                for d in DEVICE_IDS}
             frame = {
                 "received_at": max((samples[d]["received_at"] for d in DEVICE_IDS)),
-                "arrival_monotonic_s": hi,
+                "arrival_monotonic_s": ready,
                 "arrival_skew_ms": round((hi - lo) * 1000, 3),
                 "sequences": sequences,
                 "device_timestamp_ms": {d: samples[d]["timestamp_ms"] for d in DEVICE_IDS},
@@ -113,7 +152,7 @@ class WindowBuilder:
                  and now - self.last_frame["arrival_monotonic_s"] <= self.max_age)
         if not fresh and self.last_frame is not None:
             self.reset("stale devices or frame")
-        complete = fresh and len(self.frames) == self.size
+        complete = fresh and not self.held and len(self.frames) == self.size
         return {
             "schema_version": 1,
             "generated_at": generated_at,
@@ -122,6 +161,8 @@ class WindowBuilder:
             "alignment": ("arrival_anchored_device_elapsed" if self.track_clock
                           else "approximate_host_arrival_only"),
             "best_frames": self.best,
+            "reordered_packets": self.reordered,
+            "awaiting_sequence": sorted(self.held),
             "last_reset": self.last_reset,
             "nominal_sample_rate_hz": self.rate,
             "expected_frames": self.size,
