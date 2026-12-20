@@ -119,7 +119,7 @@ def main():
                             if data.get("sample_rate_hz") != args.rate:
                                 # Old or mixed-rate packets remain in the raw CSV only.
                                 mismatched += 1
-                                builder.reset()
+                                builder.reset(f"{device}: rate mismatch")
                                 builder.last_seen.pop(device, None)
                             else:
                                 for frame in builder.add(data, arrival):
@@ -150,6 +150,7 @@ def main():
                         print(f"Packets: {counts} | Invalid: {invalid} | Rate mismatch: {mismatched}", flush=True)
                         print(f"Combined: {combined} | Window: {payload['available_frames']}/"
                               f"{payload['expected_frames']} | {payload['status']}", flush=True)
+                        print(f"Best: {payload['best_frames']} | Reordered: {payload['reordered_packets']} | Last reset: {payload['last_reset']}", flush=True)
                         if payload["model_input"]:
                             print("Latest 24 values:", payload["model_input"][-1], flush=True)
                         last_display = now

@@ -70,7 +70,13 @@ Four-device sensor receiver and model-independent experimental data export. Pyth
 ## Model interface
 Order is LEFT_LEG, RIGHT_LEG, HAND, LOWER_BACK, each with acc_x, acc_y, acc_z, gyro_x, gyro_y, gyro_z. Units m/s² and rad/s.
 Use the exported window only if status is complete_bench_window, all devices are online, generated_at is fresh, and the rate matches the planned experiment. The file is invalidated on graceful shutdown; a forced termination can leave an old file, so always check timestamp and session.
-The builder pairs packets by laptop monotonic reception times, not synchronized sensor clocks. It rejects excessive arrival spread and clears the window on detected sequence gaps, possible restarts and stale groups. No missing values are invented. Nominal default tolerance is one sample interval (1000 ms at 1 Hz, 20 ms at 50 Hz). This is not evidence of actual measurement synchronization. Real-time clock alignment, sensor orientation/units, verified sampling, and model-specific preprocessing are still required.
+At 60 Hz the first group must arrive within one sample period (16.67 ms). The receiver then checks each device's elapsed sample time relative to that first group, retaining the initial arrival offsets and the same 16.67 ms alignment limit. This accommodates short UDP bursts while retaining the 41.67 ms freshness bound. The initial offsets include network delay and can drift. The raw arrival spread remains in the CSV. Explicit `--max-skew-ms` or 1/50 Hz uses strict arrival grouping throughout.
+
+At default 60 Hz, if a packet arrives one position early, the receiver holds one successor per device within the freshness budget. A pending gap blocks export. A further successor confirms a gap and starts a new run. Check `Reordered` for recovered pairs and `awaiting_sequence` in the JSON for pending devices. The display refreshes once per second, so a reset and seven new frames may look like a direct drop to seven.
+
+Confirmed sequence gaps, restarts, invalid sample intervals and stale groups still interrupt a window. No samples are invented. Check `Best` for the session high and `Last reset` for the most recent interruption. An unmatched device identifies the discarded queue head, which may be waiting on a different device. Only the current complete window is usable for bench testing.
+
+This is not evidence of actual measurement synchronization. Real-time clock alignment, sensor orientation/units, verified sampling, and model-specific preprocessing are still required.
 The 1 Hz mode is ONLY for connection tests. Even 60 Hz must be validated against the dataset and model before any FoG prediction. No external API calls or patient warnings are implemented; do not send identifiable or patient data without appropriate authorization.
 
 ## Checks
