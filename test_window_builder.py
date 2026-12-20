@@ -92,6 +92,51 @@ class WindowTests(unittest.TestCase):
         b.add(p, 61 / 60)
         self.assertFalse(b.snapshot(61 / 60 + .001, "now")["model_input"])
 
+    def test_60_hz_wifi_bursts(self):
+        # Different uptime and sequence origins. Every tenth hand packet
+        # arrives 21 ms late, just before its queued successor.
+        b = WindowBuilder(60, 3)
+        events = []
+        for seq in range(1, 181):
+            for i, device in enumerate(DEVICE_IDS):
+                delay = 0
+                if device == "HAND":
+                    delay = {5: .021, 6: .006}.get(seq % 10, 0)
+                events.append((seq / 60 + i * .001 + delay, i, seq))
+        for arrival, i, seq in sorted(events):
+            b.add(packet(DEVICE_IDS[i], seq + i * 600, 60), arrival)
+        result = b.snapshot(3.005, "now")
+        self.assertEqual(len(result["model_input"]), 180)
+        for seq, frame in enumerate(result["frames"], 1):
+            self.assertEqual(frame["sequences"]["HAND"], seq + 1200)
+        self.assertFalse(b.snapshot(3.1, "now")["model_input"])
+
+    def test_60_hz_missing_packet_requires_new_window(self):
+        b = WindowBuilder(60, 3)
+        for seq in range(1, 181):
+            if seq != 100:
+                feed(b, seq, seq / 60, 60, .001)
+        self.assertFalse(b.snapshot(3.004, "now")["model_input"])
+        for seq in range(181, 282):
+            feed(b, seq, seq / 60, 60, .001)
+        self.assertEqual(len(b.snapshot(4.69, "now")["model_input"]), 180)
+
+    def test_alignment_drift_and_explicit_arrival_limit(self):
+        for explicit in (False, True):
+            b = WindowBuilder(60, 3, skew_ms=10 if explicit else None)
+            for seq in range(1, 11):
+                for i, device in enumerate(DEVICE_IDS):
+                    p = packet(device, seq, 60)
+                    delay = 0
+                    if device == DEVICE_IDS[-1]:
+                        if explicit and seq == 10:
+                            delay = .011
+                        elif not explicit:
+                            p["timestamp_ms"] += 2 * seq
+                    b.add(p, seq / 60 + i * .001 + delay)
+            self.assertLess(len(b.frames), 10)
+            self.assertIn("timing spread", b.last_reset)
+
     def test_invalid_packet(self):
         p = packet(DEVICE_IDS[0], 1)
         self.assertTrue(valid_packet(p))

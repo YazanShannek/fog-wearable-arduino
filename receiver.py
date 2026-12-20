@@ -150,6 +150,7 @@ def main():
                         print(f"Packets: {counts} | Invalid: {invalid} | Rate mismatch: {mismatched}", flush=True)
                         print(f"Combined: {combined} | Window: {payload['available_frames']}/"
                               f"{payload['expected_frames']} | {payload['status']}", flush=True)
+                        print(f"Best: {payload['best_frames']} | Last reset: {payload['last_reset']}", flush=True)
                         if payload["model_input"]:
                             print("Latest 24 values:", payload["model_input"][-1], flush=True)
                         last_display = now
